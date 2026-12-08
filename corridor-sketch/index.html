@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>走廊 · 手绘定格</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+/* ============================================================
+   走廊背影 · 纯黑底纯白线 · 速写本定格
+   一点透视走廊，尽头一扇门，中景背影向门走去。
+   一拍二 / 一拍三：同一张画停留 2–3 帧完全冻结，
+   换张时线条整体重新抖一次（线条沸腾）。
+   约定：window.render(t) 只由 t 决定画面。
+   ============================================================ */
+
+const W = 1920, H = 1080;
+const FPS = 30, DUR = 16;
+const TOTAL = Math.round(FPS * DUR);
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+/* ---------- 确定性哈希噪声 ---------- */
+function hash1(i, seed) {
+  let x = (Math.imul(i | 0, 374761393) + Math.imul(seed | 0, 668265263)) | 0;
+  x = (x ^ (x >>> 13)) | 0;
+  x = Math.imul(x, 1274126177) | 0;
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x, seed) {
+  const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f);
+  return (hash1(i, seed) * (1 - u) + hash1(i + 1, seed) * u) * 2 - 1;
+}
+
+/* ---------- 一拍二 / 一拍三 时间表 ---------- */
+const drawStart = [];
+const frameToDraw = new Int16Array(TOTAL);
+(function buildSchedule() {
+  let a = 20261205;
+  const rand = () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let f = 0;
+  while (f < TOTAL) {
+    let hold = rand() < 0.55 ? 2 : 3;
+    if (f + hold > TOTAL) hold = TOTAL - f;
+    const d = drawStart.length;
+    drawStart.push(f);
+    for (let k = 0; k < hold; k++) frameToDraw[f + k] = d;
+    f += hold;
+  }
+})();
+
+/* ---------- 几何工具 ---------- */
+function lerp(a, b, u) { return a + (b - a) * u; }
+function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+
+function Q(p0, p1, p2, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const u = i / n, v = 1 - u;
+    out.push([
+      v * v * p0[0] + 2 * v * u * p1[0] + u * u * p2[0],
+      v * v * p0[1] + 2 * v * u * p1[1] + u * u * p2[1]
+    ]);
+  }
+  return out;
+}
+function resample(pts, step) {
+  const out = [[pts[0][0], pts[0][1]]];
+  for (let i = 1; i < pts.length; i++) {
+    const x0 = pts[i - 1][0], y0 = pts[i - 1][1];
+    const x1 = pts[i][0], y1 = pts[i][1];
+    const n = Math.max(1, Math.round(Math.hypot(x1 - x0, y1 - y0) / step));
+    for (let k = 1; k <= n; k++) out.push([x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n]);
+  }
+  return out;
+}
+function ellipsePts(cx, cy, rx, ry, rot, a0, a1, n) {
+  const out = [];
+  const cr = Math.cos(rot), sr = Math.sin(rot);
+  for (let i = 0; i <= n; i++) {
+    const a = a0 + (a1 - a0) * i / n;
+    const x = Math.cos(a) * rx, y = Math.sin(a) * ry;
+    out.push([cx + x * cr - y * sr, cy + x * sr + y * cr]);
+  }
+  return out;
+}
+
+/* ---------- 手绘笔触：粗细起伏 + 逐张游移 ---------- */
+function ink(pts, seed, w, jitter, passes, wEnd, skip) {
+  if (!pts || pts.length < 2) return;
+  const base = resample(pts, 5);
+  const nP = passes === undefined ? 2 : passes;
+  const j0 = jitter === undefined ? 2.0 : jitter;
+  for (let pass = 0; pass < nP; pass++) {
+    const s = (seed + pass * 977) | 0;
+    const j = j0 * (pass ? 0.6 : 1);
+    let px = 0, py = 0;
+    for (let i = 0; i < base.length; i++) {
+      const x = base[i][0] + vnoise(i * 0.33, s) * j;
+      const y = base[i][1] + vnoise(i * 0.33, s + 53) * j;
+      if (i > 0) {
+        const q = i / (base.length - 1);
+        let cut = false;
+        if (skip) {
+          for (let k = 0; k < skip.length; k++) {
+            if (q > skip[k][0] && q < skip[k][1]) { cut = true; break; }
+          }
+        }
+        if (!cut) {
+          let wv = (wEnd === undefined ? w : lerp(w, wEnd, q))
+                 * (0.55 + 0.65 * (0.5 + 0.5 * vnoise(i * 0.45, s + 7)));
+          if (q < 0.06) wv *= 0.55 + q * 7.5;
+          if (q > 0.94) wv *= 0.55 + (1 - q) * 7.5;
+          ctx.lineWidth = Math.max(0.6, wv);
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(x, y);
+          ctx.stroke();
+        }
+      }
+      px = x; py = y;
+    }
+  }
+}
+
+/* ---------- 一点透视几何 ---------- */
+const VPX = 960, VPY = 462;          // 消失点（视平线）
+const FW = 132;                      // 走廊尽头半宽
+const CL = -212;                     // 尽头天花板相对视平线
+const FL = 168;                      // 尽头地面相对视平线
+const K = 8;                         // 近端放大倍率
+const pOf = u => 1 + u * (K - 1);
+const ex = (ox, oy, p) => [VPX + ox * p, VPY + oy * p];
+
+/* ---------- 走廊 ---------- */
+function drawCorridor(d) {
+  const sd = d * 17 + 23;
+
+  /* 天花横向缝 */
+  const ceilUs = [0.03, 0.09, 0.18];
+  for (let i = 0; i < ceilUs.length; i++) {
+    const p = pOf(ceilUs[i]);
+    const y = VPY + CL * p;
+    if (y < -60) continue;
+    ink([[VPX - FW * p + 12, y], [VPX + FW * p - 12, y]],
+        sd + 300 + i, 2.3, 2.0, 1);
+  }
+
+  /* 地面横向缝：略带手绘的弯，偶尔断一笔 */
+  const floorUs = [0.03, 0.07, 0.13, 0.22, 0.36];
+  for (let i = 0; i < floorUs.length; i++) {
+    const p = pOf(floorUs[i]);
+    const y = VPY + FL * p;
+    if (y > H + 60) continue;
+    const half = FW * p;
+    const sag = (hash1(d + i, 5) - 0.5) * 4.5;
+    const skip = (i % 2 === 1) ? [[0.52, 0.66]] : null;
+    ink(Q([VPX - half, y], [VPX, y + sag], [VPX + half, y], 16),
+        sd + 320 + i * 3, 1.8 + 1.2 * floorUs[i], 2.6, 1, skip);
+  }
+
+  /* 地面纵向缝：指向消失点 */
+  const floorCols = [-44, 44];
+  for (let i = 0; i < floorCols.length; i++) {
+    ink([ex(floorCols[i], FL, 1), ex(floorCols[i], FL, K)],
+        sd + 380 + i, 2.0, 2.4, 1);
+  }
+
+  /* 左右墙的竖向接缝：少而粗，位置不匀，中段断笔 */
+  const wallUs = [0.05, 0.13, 0.28];
+  for (let i = 0; i < wallUs.length; i++) {
+    const p = pOf(wallUs[i]);
+    const yT = VPY + CL * p, yB = VPY + FL * p;
+    if (yB < 0 || yT > H) continue;
+    const xL = VPX - FW * p, xR = VPX + FW * p;
+    const w = 2.0 + i * 0.35;
+    const ext = 6 + i * 3;
+    const lu = wallUs[i] - 0.004, ru = wallUs[i] + 0.012;
+    const pL = pOf(lu), pR = pOf(ru);
+    const yLt = VPY + CL * pL, yLb = VPY + FL * pL;
+    const yRt = VPY + CL * pR, yRb = VPY + FL * pR;
+    ink([[VPX - FW * pL, yLt - ext], [VPX - FW * pL, yLb + ext]], sd + 420 + i * 7, w, 2.6, 1, undefined, [[0.42, 0.60]]);
+    ink([[VPX + FW * pR, yRt - ext], [VPX + FW * pR, yRb + ext]], sd + 423 + i * 7, w, 2.6, 1, undefined, [[0.50, 0.68]]);
+  }
+
+  /* 踢脚线：贴着地面走，向消失点收 */
+  for (let s = -1; s <= 1; s += 2) {
+    const by = lerp(CL, FL, 0.87);
+    ink([ex(s * FW, by, 1), ex(s * FW, by, K)],
+        sd + 470 + (s > 0 ? 3 : 0), 2.2, 2.8, 1);
+  }
+
+  /* 四条纵深主边线：近处更粗 */
+  const corners = [[-FW, CL], [FW, CL], [FW, FL], [-FW, FL]];
+  for (let i = 0; i < 4; i++) {
+    ink([ex(corners[i][0], corners[i][1], 1), ex(corners[i][0], corners[i][1], K)],
+        sd + 12 + i, 3.6, 4.0, 2, 7.6);
+  }
+
+  /* 尽头墙面轮廓 */
+  ink([[VPX - FW, VPY + CL], [VPX + FW, VPY + CL]], sd + 30, 3.2, 2.6, 1);
+  ink([[VPX - FW, VPY + FL], [VPX + FW, VPY + FL]], sd + 32, 3.2, 2.6, 1);
+  ink([[VPX - FW, VPY + CL], [VPX - FW, VPY + FL]], sd + 34, 2.9, 2.4, 1);
+  ink([[VPX + FW, VPY + CL], [VPX + FW, VPY + FL]], sd + 36, 2.9, 2.4, 1);
+
+  /* 尽头墙面的踢脚线 */
+  ink([[VPX - FW + 4, VPY + FL - 10], [VPX + FW - 4, VPY + FL - 10]],
+      sd + 38, 1.9, 1.6, 1);
+
+  /* 悬吊的灯（两盏，退到远处） */
+  drawLamp(0.055, d, sd + 600, 0.9);
+  drawLamp(0.135, d, sd + 620, 1.15);
+
+  /* 尽头的门 */
+  drawDoor(d, sd + 700);
+}
+
+function drawLamp(u, d, sd, mul) {
+  const p = pOf(u) * (mul || 1);
+  const x = VPX;
+  const yCeil = VPY + CL * p;
+  const yTop = yCeil + 38 * p;
+  const w = 15 * p, hgt = 10 * p;
+
+  ink([[x, yCeil], [x, yTop]], sd + 1, 1.9, 1.4, 1);
+  ink(Q([x - w * 0.30, yTop], [x, yTop - 4 * p], [x + w * 0.30, yTop], 8),
+      sd + 2, 1.9, 1.3, 1);
+  ink([[x - w * 0.30, yTop], [x - w, yTop + hgt]], sd + 3, 2.1, 1.3, 1);
+  ink([[x + w * 0.30, yTop], [x + w, yTop + hgt]], sd + 4, 2.1, 1.3, 1);
+  ink(Q([x - w, yTop + hgt], [x, yTop + hgt + 3 * p], [x + w, yTop + hgt], 10),
+      sd + 5, 2.3, 1.4, 1);
+  /* 灯泡 */
+  ink(ellipsePts(x, yTop + hgt + 4.5 * p, 3.4 * p, 2.8 * p, 0, 0, Math.PI * 2, 8),
+      sd + 6, 1.7, 0.9, 1);
+}
+
+function drawDoor(d, sd) {
+  const x0 = 875, x1 = 1045, y0 = 380, y1 = 630;
+
+  /* 门框 */
+  ink([[x0 - 9, y0 - 9], [x1 + 9, y0 - 9]], sd + 1, 2.8, 2.0, 1);
+  ink([[x0 - 9, y0 - 9], [x0 - 9, y1]], sd + 2, 2.8, 2.0, 1);
+  ink([[x1 + 9, y0 - 9], [x1 + 9, y1]], sd + 3, 2.8, 2.0, 1);
+
+  /* 门扇 */
+  ink([[x0, y0], [x1, y0]], sd + 5, 3.0, 2.1, 1);
+  ink([[x0, y0], [x0, y1]], sd + 6, 3.0, 2.1, 1);
+  ink([[x1, y0], [x1, y1]], sd + 7, 3.0, 2.1, 1);
+  ink([[x0, y1], [x1, y1]], sd + 8, 3.0, 2.1, 1);
+
+  /* 门芯板 */
+  ink([[x0 + 20, 414], [x1 - 20, 414]], sd + 11, 2.0, 1.7, 1);
+  ink([[x0 + 20, 414], [x0 + 20, 500]], sd + 12, 2.0, 1.7, 1);
+  ink([[x1 - 20, 414], [x1 - 20, 500]], sd + 13, 2.0, 1.7, 1);
+  ink([[x0 + 20, 500], [x1 - 20, 500]], sd + 14, 2.0, 1.7, 1);
+  ink([[x0 + 20, 522], [x1 - 20, 522]], sd + 16, 2.0, 1.7, 1);
+  ink([[x0 + 20, 522], [x0 + 20, 604]], sd + 17, 2.0, 1.7, 1);
+  ink([[x1 - 20, 522], [x1 - 20, 604]], sd + 18, 2.0, 1.7, 1);
+  ink([[x0 + 20, 604], [x1 - 20, 604]], sd + 19, 2.0, 1.7, 1);
+
+  /* 门把手 */
+  ink(ellipsePts(x1 - 34, 550, 5.6, 6.2, 0, 0, Math.PI * 2.04, 12), sd + 21, 2.1, 1.1, 1);
+  ink([[x1 - 34, 556], [x1 - 34, 578]], sd + 22, 1.8, 1.1, 1);
+
+  /* 门槛 */
+  ink([[x0 - 6, y1 + 4], [x1 + 6, y1 + 4]], sd + 24, 2.8, 1.8, 1);
+
+  /* 门边墙上的两道速写短划 */
+  ink([[x0 - 22, 470], [x0 - 17, 492]], sd + 26, 1.5, 1.2, 1);
+  ink([[x1 + 20, 520], [x1 + 24, 545]], sd + 27, 1.5, 1.2, 1);
+}
+
+/* ---------- 人物：背影，长大衣，速写线稿 ---------- */
+function drawPerson(tRep, d) {
+  const q = clamp(tRep / DUR, 0, 1);
+  const u = lerp(0.150, 0.022, q);
+  const p = pOf(u);
+  const h = 190 * p;                        // 屏上身高
+  const footY = VPY + FL * p;
+  const cx = VPX - 20 * p;
+  const phi = (q * 19) % 1;                 // 步态相位（每张画才推进一步）
+
+  const sway = 0.016 * h * Math.sin(2 * Math.PI * phi);
+  const bob = -0.012 * h * (0.5 - 0.5 * Math.cos(4 * Math.PI * phi));
+  const roll = 0.012 * Math.sin(2 * Math.PI * phi);
+  const jx = vnoise(d * 1.7, 701) * 1.3;
+  const jy = vnoise(d * 1.7, 702) * 1.3;
+
+  const lw = Math.max(1.8, 3.8 * (h / 380));
+  const sd = d * 31 + 900;
+
+  ctx.save();
+  ctx.translate(cx + sway + jx, footY + jy);
+  ctx.rotate(roll);
+
+  const hemY = -0.318 * h + bob;            // 长大衣下摆（到小腿）
+  const hipY = -0.432 * h + bob;
+  const shY = -0.800 * h + bob;             // 肩端点
+  const neckY = -0.850 * h + bob;           // 后颈
+  const headCY = -0.910 * h + bob;
+  const headRX = 0.046 * h, headRY = 0.056 * h;
+  const shW = 0.106 * h, waistW = 0.090 * h, hemW = 0.106 * h;
+
+  /* --- 腿：走姿 --- */
+  const legs = [];
+  for (let i = 0; i < 2; i++) {
+    const psi = (phi + i * 0.5) % 1;
+    const sgn = i ? 1 : -1;
+    const hipX = sgn * 0.031 * h;
+    let lift = 0, swingX = 0;
+    if (psi >= 0.5) {
+      const s = (psi - 0.5) / 0.5;
+      lift = Math.sin(Math.PI * s) * 0.060 * h;
+      swingX = sgn * Math.sin(Math.PI * s) * 0.020 * h;
+    }
+    const ankleX = hipX + swingX;
+    const ankleY = -0.048 * h - lift;
+    const kneeX = hipX + swingX * 0.5 + sgn * 0.009 * h;
+    const kneeY = (hipY + ankleY) * 0.5 + 0.010 * h;
+    const cl = Q([hipX, hipY], [kneeX, kneeY], [ankleX, ankleY], 16);
+    const outer = [], inner = [];
+    for (let k = 0; k < cl.length; k++) {
+      const t = k / (cl.length - 1);
+      const w = lerp(0.0225 * h, 0.0125 * h, t)
+              + Math.sin(Math.PI * Math.min(1, t * 1.2)) * 0.0038 * h;
+      outer.push([cl[k][0] + sgn * w, cl[k][1]]);
+      inner.push([cl[k][0] - sgn * w, cl[k][1]]);
+    }
+    /* 只保留下摆以下的部分（上半段由大衣盖住） */
+    const cut = arr => arr.filter(pt => pt[1] >= hemY - 1);
+    legs.push({ outer: cut(outer), inner: cut(inner), cl: cut(cl),
+                ankleX, ankleY, sgn, lift });
+  }
+
+  /* --- 手臂：垂在身侧 --- */
+  const arms = [];
+  for (let i = 0; i < 2; i++) {
+    const psiA = (phi + i * 0.5 + 0.5) % 1;
+    const swingA = Math.sin(2 * Math.PI * psiA);
+    const sgn = i ? 1 : -1;
+    const shX = sgn * 0.116 * h, shY2 = shY + 0.026 * h;
+    const elbX = sgn * (0.130 + 0.004 * swingA) * h;
+    const elbY = -0.612 * h + bob * 0.8;
+    const handX = sgn * 0.124 * h;
+    const handY = -0.402 * h + bob * 0.4 + swingA * 0.013 * h;
+    const cl = Q([shX, shY2], [elbX, elbY], [handX, handY], 12);
+    const outer = [], inner = [];
+    for (let k = 0; k < cl.length; k++) {
+      const t = k / (cl.length - 1);
+      const w = lerp(0.0250 * h, 0.0165 * h, t);
+      outer.push([cl[k][0] + sgn * w, cl[k][1]]);
+      inner.push([cl[k][0] - sgn * w, cl[k][1]]);
+    }
+    arms.push({ outer, inner, cl, handX, handY, sgn });
+  }
+
+  ctx.fillStyle = '#000';
+  ctx.strokeStyle = '#000';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  /* 1) 腿的黑遮罩：挡住身后的地面线 */
+  for (const L of legs) {
+    ctx.lineWidth = 0.052 * h;
+    ctx.beginPath();
+    ctx.moveTo(L.cl[0][0], L.cl[0][1]);
+    for (let k = 1; k < L.cl.length; k++) ctx.lineTo(L.cl[k][0], L.cl[k][1]);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(L.ankleX, -L.lift - 0.008 * h, 0.024 * h, 0.014 * h, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  /* 2) 大衣黑填充：盖住腿的上半段，露出黑剪影 */
+  ctx.beginPath();
+  ctx.moveTo(-shW - 4, shY + 6);
+  ctx.quadraticCurveTo(-0.070 * h, neckY + 0.004 * h, 0, neckY);
+  ctx.quadraticCurveTo(0.070 * h, neckY + 0.004 * h, shW + 4, shY + 6);
+  ctx.lineTo(hemW + 4, hemY + 4);
+  ctx.lineTo(-hemW - 4, hemY + 4);
+  ctx.closePath();
+  ctx.fill();
+
+  /* 3) 大衣白线：肩线 / 两侧 / 下摆 / 开衩 / 育克 */
+  ctx.strokeStyle = '#fff';
+  ink(Q([-shW, shY], [-0.070 * h, neckY + 0.004 * h], [0, neckY], 10),
+      sd + 33, lw * 1.3, 1.0, 1);
+  ink(Q([0, neckY], [0.070 * h, neckY + 0.004 * h], [shW, shY], 10),
+      sd + 34, lw * 1.3, 1.0, 1);
+  ink(Q([-shW, shY + 0.004 * h], [-waistW - 0.004 * h, -0.600 * h + bob], [-hemW, hemY], 18),
+      sd + 30, lw * 1.2, 1.1, 1);
+  ink(Q([shW, shY + 0.004 * h], [waistW + 0.004 * h, -0.600 * h + bob], [hemW, hemY], 18),
+      sd + 31, lw * 1.2, 1.1, 1);
+  ink(Q([-hemW, hemY], [0, hemY + 0.014 * h], [hemW, hemY], 14),
+      sd + 35, lw * 1.1, 0.9, 1);
+  ink([[0, hemY + 0.002 * h], [0.003 * h, hemY - 0.078 * h]], sd + 36, lw * 0.55, 0.7, 1);
+  ink(Q([-0.078 * h, -0.742 * h + bob], [0, -0.732 * h + bob], [0.078 * h, -0.742 * h + bob], 12),
+      sd + 37, lw * 0.5, 0.7, 1);
+  /* 背部的两道衣褶 */
+  ink(Q([-0.074 * h, -0.545 * h + bob], [-0.066 * h, -0.500 * h + bob], [-0.058 * h, -0.462 * h + bob], 8),
+      sd + 38, lw * 0.45, 0.8, 1);
+  ink(Q([0.074 * h, -0.545 * h + bob], [0.066 * h, -0.500 * h + bob], [0.058 * h, -0.462 * h + bob], 8),
+      sd + 39, lw * 0.45, 0.8, 1);
+
+  /* 4) 腿的白线（只在下摆以下） */
+  for (let i = 0; i < legs.length; i++) {
+    const L = legs[i];
+    ink(L.outer, sd + 10 + i * 9, lw * 1.1, 1.0, 1);
+    ink(L.inner, sd + 12 + i * 9, lw * 0.95, 1.0, 1);
+    ink(ellipsePts(L.ankleX, L.ankleY + 0.004 * h, 0.022 * h, 0.011 * h, 0, 0.03 * Math.PI, 0.97 * Math.PI, 10),
+        sd + 15 + i * 9, lw * 1.0, 0.7, 1);
+  }
+
+  /* 5) 手臂：先黑遮罩切断大衣侧线，再画袖线 */
+  for (const A of arms) {
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 0.056 * h;
+    ctx.beginPath();
+    ctx.moveTo(A.cl[0][0], A.cl[0][1]);
+    for (let k = 1; k < A.cl.length; k++) ctx.lineTo(A.cl[k][0], A.cl[k][1]);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(A.handX, A.handY + 0.012 * h, 0.016 * h, 0.020 * h, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < arms.length; i++) {
+    const A = arms[i];
+    ctx.strokeStyle = '#fff';
+    ink(A.outer, sd + 55 + i * 5, lw * 1.0, 1.0, 1);
+    ink(A.inner, sd + 56 + i * 5, lw * 0.8, 0.9, 1);
+    /* 袖口 */
+    const last = A.cl[A.cl.length - 1], prev = A.cl[A.cl.length - 4];
+    const dx = last[0] - prev[0], dy = last[1] - prev[1];
+    const dl = Math.hypot(dx, dy) || 1;
+    const nx = -dy / dl, ny = dx / dl;
+    ink([[last[0] - nx * 0.017 * h, last[1] - ny * 0.017 * h],
+         [last[0] + nx * 0.017 * h, last[1] + ny * 0.017 * h]],
+        sd + 57 + i * 5, lw * 0.8, 0.6, 1);
+    ink(ellipsePts(A.handX, A.handY + 0.012 * h, 0.015 * h, 0.019 * h, 0, 0, Math.PI * 2.02, 12),
+        sd + 59 + i, lw * 0.85, 0.6, 1);
+  }
+
+  /* 6) 头 + 脖子：黑遮罩后画线稿 */
+  ctx.strokeStyle = '#000';
+  ctx.beginPath();
+  ctx.ellipse(0.002 * h, headCY, headRX + 3, headRY + 3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-0.032 * h, headCY + headRY * 0.3);
+  ctx.lineTo(0.032 * h, headCY + headRY * 0.3);
+  ctx.lineTo(0.036 * h, neckY + 4);
+  ctx.lineTo(-0.036 * h, neckY + 4);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#fff';
+  /* 领子 */
+  ink(Q([-0.036 * h, neckY - 0.010 * h], [0, neckY - 0.002 * h], [0.036 * h, neckY - 0.010 * h], 8),
+      sd + 40, lw * 0.9, 0.6, 1);
+  /* 脖子 */
+  ink([[-0.026 * h, neckY - 0.006 * h], [-0.024 * h, headCY + headRY * 0.82]], sd + 41, lw * 0.6, 0.6, 1);
+  ink([[0.026 * h, neckY - 0.006 * h], [0.024 * h, headCY + headRY * 0.82]], sd + 42, lw * 0.6, 0.6, 1);
+  /* 头轮廓：略不闭合，手绘感 */
+  ink(ellipsePts(0.002 * h, headCY, headRX, headRY, -0.08, -0.20, Math.PI * 2 - 0.06, 24),
+      sd + 45, lw * 1.15, 1.0, 1);
+  /* 头发：后脑外圈的短发 */
+  ink(ellipsePts(0.002 * h, headCY - 0.002 * h, headRX * 1.05, headRY * 1.03, -0.08,
+                 Math.PI * 1.06, Math.PI * 1.94, 14),
+      sd + 46, lw * 0.85, 0.7, 1);
+  /* 头顶两撮翘发 + 后颈碎发 */
+  ink([[0.006 * h, headCY - headRY * 0.99], [0.020 * h, headCY - headRY * 1.16]], sd + 47, lw * 0.5, 0.5, 1);
+  ink([[-0.008 * h, headCY - headRY * 0.98], [-0.018 * h, headCY - headRY * 1.13]], sd + 48, lw * 0.5, 0.5, 1);
+  ink([[0.020 * h, headCY + headRY * 0.76], [0.030 * h, headCY + headRY * 0.94]], sd + 49, lw * 0.5, 0.5, 1);
+  ink([[-0.020 * h, headCY + headRY * 0.76], [-0.030 * h, headCY + headRY * 0.93]], sd + 50, lw * 0.5, 0.5, 1);
+  /* 后脑的一小道发缝，避免头看起来像气球 */
+  ink(Q([-0.021 * h, headCY - 0.028 * h], [0, headCY - 0.036 * h], [0.020 * h, headCY - 0.026 * h], 8),
+      sd + 51, lw * 0.45, 0.5, 1);
+
+  ctx.restore();
+}
+
+/* ---------- 主入口 ---------- */
+window.render = function (t) {
+  t = ((t % DUR) + DUR) % DUR;
+  const frame = Math.min(TOTAL - 1, Math.floor(t * FPS + 1e-6));
+  const d = frameToDraw[frame];
+  const tRep = drawStart[d] / FPS;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#fff';
+
+  /* 手持 / 翻页的轻微晃动：每张画重新抖一次 */
+  const px = Math.sin(2 * Math.PI * tRep / 21) * 2.8 + vnoise(d * 1.1, 5) * 2.1;
+  const py = Math.cos(2 * Math.PI * tRep / 27 + 0.6) * 2.2 + vnoise(d * 1.1, 6) * 2.1;
+  const rot = Math.sin(2 * Math.PI * tRep / 34) * 0.0007 + vnoise(d * 1.1, 7) * 0.0013;
+
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.translate(VPX, VPY);
+  ctx.rotate(rot);
+  ctx.translate(-VPX, -VPY);
+
+  drawCorridor(d);
+  drawPerson(tRep, d);
+
+  ctx.restore();
+};
+
+/* 浏览器实时预览；渲染器设 __RENDER_MODE__=true 后必须停下 */
+let t0 = performance.now();
+(function loop() {
+  if (window.__RENDER_MODE__) return;
+  window.render((performance.now() - t0) / 1000);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>翻页 · 手绘定格</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+/* ============================================================
+   翻页手绘短片 · 纯黑底纯白线 · 一拍二/一拍三定格
+   视角：正面略俯视（书本开口朝前，页面上翘收进中缝）
+   约定：window.render(t) 只由 t 决定画面；所有抖动按“张”取种子，
+   同一张画在停留的 2–3 帧里完全冻结，换张时整体跳一下（线条沸腾）。
+   ============================================================ */
+
+const W = 1920, H = 1080;
+const FPS = 30, DUR = 5;
+const TOTAL_FRAMES = Math.round(FPS * DUR);
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+/* ---------- 确定性哈希噪声 ---------- */
+function hash1(i, seed) {
+  let x = (Math.imul(i, 374761393) + Math.imul(seed, 668265263)) | 0;
+  x = (x ^ (x >>> 13)) | 0;
+  x = Math.imul(x, 1274126177) | 0;
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x, seed) {
+  const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f);
+  return (hash1(i, seed) * (1 - u) + hash1(i + 1, seed) * u) * 2 - 1;
+}
+
+/* ---------- 一拍二 / 一拍三 时间表 ---------- */
+const drawStart = [];
+const frameToDraw = new Int16Array(TOTAL_FRAMES);
+(function buildSchedule() {
+  const r = (() => { let a = 20261204; return () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }; })();
+  let f = 0;
+  while (f < TOTAL_FRAMES) {
+    let hold = r() < 0.6 ? 2 : 3;
+    if (f + hold > TOTAL_FRAMES) hold = TOTAL_FRAMES - f;
+    const d = drawStart.length;
+    drawStart.push(f);
+    for (let k = 0; k < hold; k++) frameToDraw[f + k] = d;
+    f += hold;
+  }
+})();
+
+/* ---------- 几何工具 ---------- */
+function Q(p0, p1, p2, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const u = i / n, v = 1 - u;
+    out.push([
+      v * v * p0[0] + 2 * v * u * p1[0] + u * u * p2[0],
+      v * v * p0[1] + 2 * v * u * p1[1] + u * u * p2[1]
+    ]);
+  }
+  return out;
+}
+function resample(pts, step) {
+  const out = [[pts[0][0], pts[0][1]]];
+  for (let i = 1; i < pts.length; i++) {
+    const x0 = pts[i - 1][0], y0 = pts[i - 1][1];
+    const x1 = pts[i][0], y1 = pts[i][1];
+    const n = Math.max(1, Math.round(Math.hypot(x1 - x0, y1 - y0) / step));
+    for (let k = 1; k <= n; k++) out.push([x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n]);
+  }
+  return out;
+}
+function lerp(a, b, u) { return a + (b - a) * u; }
+
+/* ---------- 手绘笔触（宽度与抖动随画面缩放） ---------- */
+let penScale = 1;
+function ink(pts, seed, w, jitter, passes) {
+  w *= penScale;
+  const base = resample(pts, 5);
+  const nPass = passes || 2;
+  for (let pass = 0; pass < nPass; pass++) {
+    const s = seed + pass * 977;
+    const j = (jitter === undefined ? 2.0 : jitter) * penScale * (pass ? 0.55 : 1);
+    const A = new Array(base.length);
+    for (let i = 0; i < base.length; i++) {
+      A[i] = [
+        base[i][0] + vnoise(i * 0.33, s) * j,
+        base[i][1] + vnoise(i * 0.33, s + 53) * j
+      ];
+    }
+    ctx.strokeStyle = '#fff';
+    for (let i = 1; i < A.length; i++) {
+      const q = i / A.length;
+      let wv = w * (0.62 + 0.55 * (0.5 + 0.5 * vnoise(i * 0.45, s + 7)));
+      if (q < 0.07) wv *= 0.6 + q * 5.7;
+      if (q > 0.93) wv *= 0.6 + (1 - q) * 5.7;
+      ctx.lineWidth = Math.max(0.4, wv);
+      ctx.beginPath();
+      ctx.moveTo(A[i - 1][0], A[i - 1][1]);
+      ctx.lineTo(A[i][0], A[i][1]);
+      ctx.stroke();
+    }
+  }
+}
+
+/* ---------- 书本几何（正面略俯视） ---------- */
+const CX = 960;
+const SPINE_TOP = 300;     // 中缝顶端（画面最高点）
+const TOP_OUT = 352;       // 页面上外角
+const BOT_OUT = 860;       // 页面下外角
+const SPINE_BOT = 886;     // 中缝底端（近处最低点）
+const W_TOP = 402;         // 上外角到中线的距离
+const W_BOT = 498;         // 下外角到中线的距离
+
+/* 右页上缘：从书脊向外的弧，靠书脊处翘起 */
+function rightTop(offY, shrink, n) {
+  return Q([CX + 4, SPINE_TOP + 2 + offY],
+           [CX + 196, SPINE_TOP - 16 + offY],
+           [CX + W_TOP - shrink, TOP_OUT + offY], n || 24);
+}
+/* 右页下缘：近处页口，中央略下坠 */
+function rightBottom(offY, shrink, n) {
+  return Q([CX + W_BOT - 2 - shrink, BOT_OUT + offY],
+           [CX + 232, BOT_OUT + 24 + offY],
+           [CX + 4, SPINE_BOT - 2 + offY], n || 26);
+}
+/* 右页外缘：上窄下宽，略向外鼓 */
+function rightOuter(n) {
+  return Q([CX + W_TOP, TOP_OUT], [CX + W_BOT + 8, 606], [CX + W_BOT, BOT_OUT], n || 24);
+}
+function rightPagePts() {
+  const top = rightTop(0, 0);
+  const out = rightOuter();
+  const bot = rightBottom(0, 0);
+  return top.concat(out.slice(1), bot.slice(1));
+}
+function mirror(pts) {
+  return pts.map(p => [2 * CX - p[0], p[1]]).reverse();
+}
+function outerX(y) {
+  const t = Math.max(0, Math.min(1, (y - TOP_OUT) / (BOT_OUT - TOP_OUT)));
+  return CX + W_TOP + (W_BOT - W_TOP) * t;
+}
+
+/* ---------- 翻页 ---------- */
+/* 约每半秒翻一页：5 秒内 10 次，翻动本身 0.44 秒 */
+const FLIPS = [];
+for (let i = 0; i < 10; i++) FLIPS.push({ start: 0.05 + i * 0.49, dur: 0.44 });
+function flipProgress(t) {
+  for (const f of FLIPS) {
+    if (t >= f.start && t <= f.start + f.dur) {
+      const u = (t - f.start) / f.dur;
+      return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
+    }
+  }
+  return null;
+}
+
+function drawFlap(p, d) {
+  if (p === null || p <= 0.004 || p >= 0.996) return;
+
+  const th = p * Math.PI;
+  const c = Math.cos(th), s = Math.sin(th);
+  const freeTopX = CX + 4 + (W_TOP - 4) * c;
+  const freeBotX = CX + 2 + (W_BOT - 2) * c;
+  const lift = 74 * s + vnoise(d * 1.9, 61) * 4;
+  const topS = [CX + 4, SPINE_TOP + 4], botS = [CX + 2, SPINE_BOT - 2];
+  const topF = [freeTopX, TOP_OUT - lift];
+  const botF = [freeBotX, BOT_OUT - lift * 0.45];
+
+  const bow = 20 * s;
+  const topCur = Q(topS, [(topS[0] + topF[0]) / 2, (topS[1] + topF[1]) / 2 - bow], topF, 30);
+  const botCur = Q(botS, [(botS[0] + botF[0]) / 2, (botS[1] + botF[1]) / 2 + bow * 0.5], botF, 30);
+  const bulge = 32 * s * c;
+  const freeCur = Q(topF, [freeTopX + bulge, (topF[1] + botF[1]) / 2], botF, 30);
+
+  /* 纸页填黑，挡住下方字线 */
+  ctx.beginPath();
+  ctx.moveTo(topCur[0][0], topCur[0][1]);
+  for (let i = 1; i < topCur.length; i++) ctx.lineTo(topCur[i][0], topCur[i][1]);
+  for (let i = 1; i < freeCur.length; i++) ctx.lineTo(freeCur[i][0], freeCur[i][1]);
+  for (let i = botCur.length - 2; i >= 0; i--) ctx.lineTo(botCur[i][0], botCur[i][1]);
+  ctx.closePath();
+  ctx.fillStyle = '#000';
+  ctx.fill();
+
+  const sd = d * 29 + 5000;
+  ink(topCur, sd + 1, 2.4, 2.6);
+  ink(botCur, sd + 2, 2.3, 2.5);
+  ink(freeCur, sd + 3, 2.8, 3.0);
+
+  for (let v = 0.2; v < 0.95; v += 0.16) {
+    const yS = lerp(TOP_OUT, BOT_OUT, v);
+    const yF = yS - lift * (1 - 0.45 * v);
+    const xa = CX + 24;
+    const xb = lerp(freeTopX, freeBotX, v) - (c >= 0 ? 1 : -1) * 16;
+    const midY = (yS + yF) / 2 - bow * Math.sin(Math.PI * v) * 1.2;
+    if (Math.abs(xb - xa) > 25) {
+      ink(Q([xa, yS + vnoise(d * 3.1 + v * 9, 77) * 4], [(xa + xb) / 2, midY], [xb, yF], 16),
+          sd + 60 + Math.round(v * 100), 1.5, 1.5, 1);
+    }
+  }
+}
+
+/* ---------- 整页场景 ---------- */
+function drawBook(tRep, d) {
+  const sd = d * 13 + 17;
+
+  /* 顶部页口：两三条细线，表现书页厚度 */
+  for (let k = 1; k <= 2; k++) {
+    const r = rightTop(k * 8, k * 8, 20);
+    ink(r, sd + 40 + k, 1.4, 1.6, 1);
+    ink(mirror(r), sd + 45 + k, 1.4, 1.6, 1);
+  }
+
+  /* 左右页面封廓 */
+  const rp = rightPagePts();
+  ink(rp, sd + 11, 2.9, 2.8);
+  ink(mirror(rp), sd + 13, 2.9, 2.8);
+
+  /* 中缝 */
+  ink(Q([CX - 7, SPINE_TOP + 18], [CX - 17, 600], [CX - 7, SPINE_BOT - 10], 22), sd + 21, 2.3, 2.0);
+  ink(Q([CX + 7, SPINE_TOP + 18], [CX + 17, 600], [CX + 7, SPINE_BOT - 10], 22), sd + 23, 2.3, 2.0);
+
+  /* 页面上的“字” */
+  for (let i = 0; i < 5; i++) {
+    const y = 432 + i * 74 + (hash1(i, 9) - 0.5) * 7;
+    const xaR = CX + 72 + hash1(i, 21) * 30;
+    const lenR = (outerX(y) - CX) - 110 - hash1(i, 33) * 70;
+    const xbR = xaR + Math.max(60, lenR);
+    const wav = (hash1(i, 41) - 0.5) * 6;
+    ink(Q([xaR, y], [(xaR + xbR) / 2, y + wav], [xbR, y + (hash1(i, 55) - 0.5) * 4], 12),
+        sd + 100 + i * 7, 1.9, 1.7, 1);
+    if (hash1(i, 77) < 0.5) {
+      const sx = xbR + 16, ex = Math.min(outerX(y) - 26, sx + 26 + hash1(i, 81) * 40);
+      if (ex - sx > 16) {
+        ink(Q([sx, y + 2], [(sx + ex) / 2, y + wav * 0.5], [ex, y], 8),
+            sd + 150 + i * 7, 1.8, 1.5, 1);
+      }
+    }
+    const xaL = 2 * CX - xbR, xbL = 2 * CX - xaR;
+    ink(Q([xaL, y], [(xaL + xbL) / 2, y + wav], [xbL, y + (hash1(i, 66) - 0.5) * 4], 12),
+        sd + 200 + i * 7, 1.9, 1.7, 1);
+  }
+
+  /* 底部页口厚度 */
+  for (let k = 1; k <= 4; k++) {
+    ink(rightBottom(k * 5, 8 + k * 7, 24), sd + 31 + k, 1.8, 1.6, 1);
+    ink(mirror(rightBottom(k * 5, 8 + k * 7, 24)), sd + 36 + k, 1.8, 1.6, 1);
+  }
+
+  /* 封面板：近处一条更厚的外沿 + 板厚 */
+  const board = Q([CX - W_BOT - 4, BOT_OUT + 4], [CX, SPINE_BOT + 34], [CX + W_BOT + 4, BOT_OUT + 4], 30);
+  ink(board, sd + 61, 3.2, 2.6);
+  ink(Q([CX - W_BOT - 4, BOT_OUT + 11], [CX, SPINE_BOT + 41], [CX + W_BOT + 4, BOT_OUT + 11], 30),
+      sd + 63, 2.4, 2.0);
+
+  /* 翻起的纸页最后画：黑底遮住下方线条 */
+  drawFlap(flipProgress(tRep), d);
+}
+
+/* ---------- 主入口 ---------- */
+window.render = function (t) {
+  t = ((t % DUR) + DUR) % DUR;
+  const frame = Math.min(TOTAL_FRAMES - 1, Math.floor(t * FPS));
+  const d = frameToDraw[frame];
+  const tRep = drawStart[d] / FPS;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  /* 手持镜头 */
+  const swayX = Math.sin(2 * Math.PI * tRep / DUR) * 2.4
+              + Math.sin(4 * Math.PI * tRep / DUR + 1.2) * 0.9;
+  const swayY = Math.cos(2 * Math.PI * tRep / DUR) * 1.8;
+  const jx = vnoise(d * 1.7, 91) * 1.4;
+  const jy = vnoise(d * 1.7, 137) * 1.4;
+  const rot = Math.sin(2 * Math.PI * tRep / DUR) * 0.0008
+            + vnoise(d * 1.3, 211) * 0.0011;
+  const sc = 1 + 0.0015 * Math.sin(2 * Math.PI * tRep / DUR + 0.6)
+                 + vnoise(d * 0.9, 307) * 0.001;
+
+  ctx.translate(W / 2 + swayX + jx, H / 2 + swayY + jy);
+  ctx.rotate(rot);
+  ctx.scale(sc, sc);
+  ctx.translate(-W / 2, -H / 2);
+
+  /* 小书：当前画面的约一半大，放在画面中偏下 */
+  ctx.save();
+  ctx.translate(960, 560);
+  ctx.rotate(-0.008);
+  ctx.scale(0.56, 0.56);
+  ctx.translate(-960, -595);
+  penScale = 0.62;
+  drawBook(tRep, d);
+  penScale = 1;
+  ctx.restore();
+};
+
+/* 浏览器实时预览；渲染器设 __RENDER_MODE__=true 后必须停下 */
+let t0 = performance.now();
+(function loop() {
+  if (window.__RENDER_MODE__) return;
+  window.render((performance.now() - t0) / 1000);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

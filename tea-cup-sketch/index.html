@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>倒茶 · 手绘定格</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+/* ============================================================
+   茶壶倒水 · 茶叶翻卷 · 翻页手绘（5 秒版）
+   纯黑底 / 纯白线 / 无灰无彩 / 无阴影 / 无补帧
+   杯型按参考图：宽口、束腰、外撇、小圈足
+   一拍二、一拍三：同一张画停留 2–3 帧完全冻结，换张时线条重新抖一次
+   ============================================================ */
+
+const W = 1920, H = 1080;
+const FPS = 30, DUR = 5;
+const TOTAL = Math.round(FPS * DUR);
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+/* ---------- 确定性哈希噪声 ---------- */
+function hash1(i, seed) {
+  let x = (Math.imul(i | 0, 374761393) + Math.imul(seed | 0, 668265263)) | 0;
+  x = (x ^ (x >>> 13)) | 0;
+  x = Math.imul(x, 1274126177) | 0;
+  return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x, seed) {
+  const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f);
+  return (hash1(i, seed) * (1 - u) + hash1(i + 1, seed) * u) * 2 - 1;
+}
+
+/* ---------- 一拍二 / 一拍三 时间表 ---------- */
+const drawStart = [];
+const frameToDraw = new Int16Array(TOTAL);
+(function buildSchedule() {
+  let a = 20261205;
+  const rand = () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let f = 0;
+  while (f < TOTAL) {
+    let hold = rand() < 0.55 ? 2 : 3;
+    if (f + hold > TOTAL) hold = TOTAL - f;
+    const d = drawStart.length;
+    drawStart.push(f);
+    for (let k = 0; k < hold; k++) frameToDraw[f + k] = d;
+    f += hold;
+  }
+})();
+
+/* ---------- 几何工具 ---------- */
+function lerp(a, b, u) { return a + (b - a) * u; }
+
+function Q(p0, p1, p2, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const u = i / n, v = 1 - u;
+    out.push([
+      v * v * p0[0] + 2 * v * u * p1[0] + u * u * p2[0],
+      v * v * p0[1] + 2 * v * u * p1[1] + u * u * p2[1]
+    ]);
+  }
+  return out;
+}
+
+function C(p0, c1, c2, p1, n) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const u = i / n, v = 1 - u;
+    out.push([
+      v * v * v * p0[0] + 3 * v * v * u * c1[0] + 3 * v * u * u * c2[0] + u * u * u * p1[0],
+      v * v * v * p0[1] + 3 * v * v * u * c1[1] + 3 * v * u * u * c2[1] + u * u * u * p1[1]
+    ]);
+  }
+  return out;
+}
+
+function ellipsePts(cx, cy, rx, ry, rot, a0, a1, n) {
+  const out = [];
+  const cr = Math.cos(rot), sr = Math.sin(rot);
+  for (let i = 0; i <= n; i++) {
+    const a = a0 + (a1 - a0) * i / n;
+    const x = Math.cos(a) * rx, y = Math.sin(a) * ry;
+    out.push([cx + x * cr - y * sr, cy + x * sr + y * cr]);
+  }
+  return out;
+}
+
+function resample(pts, step) {
+  const out = [[pts[0][0], pts[0][1]]];
+  for (let i = 1; i < pts.length; i++) {
+    const x0 = pts[i - 1][0], y0 = pts[i - 1][1];
+    const x1 = pts[i][0], y1 = pts[i][1];
+    const n = Math.max(1, Math.round(Math.hypot(x1 - x0, y1 - y0) / step));
+    for (let k = 1; k <= n; k++) {
+      out.push([x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n]);
+    }
+  }
+  return out;
+}
+
+/* ---------- 手绘笔触：粗细起伏 + 逐张游移 ---------- */
+let inkWidthScale = 1;
+
+function ink(pts, seed, w, jitter, passes) {
+  if (!pts || pts.length < 2) return;
+  const base = resample(pts, 4.5);
+  const nPass = passes === undefined ? 2 : passes;
+  for (let pass = 0; pass < nPass; pass++) {
+    const s = (seed + pass * 977) | 0;
+    const j = (jitter === undefined ? 2.0 : jitter) * (pass ? 0.55 : 1);
+    let px = 0, py = 0;
+    for (let i = 0; i < base.length; i++) {
+      const x = base[i][0] + vnoise(i * 0.31, s) * j;
+      const y = base[i][1] + vnoise(i * 0.31, s + 53) * j;
+      if (i > 0) {
+        const q = i / base.length;
+        let wv = w * (0.58 + 0.62 * (0.5 + 0.5 * vnoise(i * 0.47, s + 7)));
+        if (q < 0.06) wv *= 0.5 + q * 8.3;
+        if (q > 0.94) wv *= 0.5 + (1 - q) * 8.3;
+        ctx.lineWidth = Math.max(0.35, wv * inkWidthScale);
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      }
+      px = x; py = y;
+    }
+  }
+}
+
+/* ---------- 杯子几何：宽口、束腰、外撇、小圈足 ---------- */
+const CUP_SCALE = 0.72;   /* 以水面中心为基准整体缩小茶杯 */
+const CUP_ANCHOR = { x: 960, y: 666 };
+const CUP   = { cx: 960, cy: 660, rx: 140, ry: 34, rot: -0.02 };
+const INNER = { cx: 960, cy: 662, rx: 130, ry: 29, rot: -0.02 };
+const WATER = { cx: 960, cy: 666, rx: 123, ry: 25, rot: -0.02 };
+const IMPACT = { x: 959, y: 666 };
+const RY_RATIO = WATER.ry / WATER.rx;
+
+function waterPath(inset) {
+  const i = inset || 0;
+  const pts = ellipsePts(WATER.cx, WATER.cy, WATER.rx - i, WATER.ry - i, WATER.rot, 0, Math.PI * 2, 48);
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+  ctx.closePath();
+}
+
+/* ---------- 杯身 ---------- */
+function drawCupBody(d) {
+  const sd = d * 13 + 17;
+
+  /* 杯身：从杯口两侧收进小圈足，侧壁略向外鼓 */
+  ink(Q([820, 663], [851, 743], [905, 812], 18), sd + 5, 2.4, 2.0, 2);
+  ink(Q([1100, 657], [1069, 743], [1010, 808], 18), sd + 7, 2.4, 2.0, 2);
+
+  /* 杯底与圈足 */
+  ink(ellipsePts(960, 806, 56, 10.3, -0.02, 0.02 * Math.PI, 0.98 * Math.PI, 20),
+      sd + 1, 2.2, 1.9, 2);
+  ink(ellipsePts(960, 814, 60, 12, -0.02, 0.03 * Math.PI, 0.97 * Math.PI, 22),
+      sd + 3, 2.0, 1.8, 2);
+  ink(ellipsePts(960, 841, 62, 12.5, -0.02, 0.02 * Math.PI, 0.98 * Math.PI, 22),
+      sd + 8, 2.0, 1.8, 2);
+  ink(Q([900, 815], [898, 828], [898, 841], 6), sd + 11, 1.8, 1.6, 1);
+  ink(Q([1020, 809], [1022, 825], [1022, 840], 6), sd + 13, 1.8, 1.6, 1);
+
+  /* 侧壁内的一条短附线，暗示弧面 */
+  ink(Q([851, 710], [861, 751], [884, 788], 9), sd + 9, 1.2, 1.5, 1);
+  ink(Q([1069, 710], [1058, 751], [1036, 788], 9), sd + 12, 1.2, 1.5, 1);
+
+  /* 杯身两条速写短划 */
+  for (let i = 0; i < 2; i++) {
+    const x = 936 + i * 36 + (hash1(i, 7) - 0.5) * 6;
+    const y = 790 + (hash1(i, 9) - 0.5) * 3;
+    ink(Q([x, y], [x + 2, y + 6], [x + 1, y + 11], 4),
+        sd + 40 + i * 3, 1.2, 1.2, 1);
+  }
+}
+
+/* ---------- 杯口、水面 ---------- */
+function drawCupRim(d) {
+  const sd = d * 19 + 103;
+
+  /* 外沿：宽口椭圆，速写收笔略出头 */
+  ink(ellipsePts(CUP.cx, CUP.cy, CUP.rx, CUP.ry, CUP.rot, -0.03, Math.PI * 2 + 0.04, 56),
+      sd + 1, 2.6, 2.0, 2);
+  /* 内沿：杯壁厚度 */
+  ink(ellipsePts(INNER.cx, INNER.cy, INNER.rx, INNER.ry, INNER.rot, 0, Math.PI * 2, 52),
+      sd + 5, 1.6, 1.7, 2);
+  /* 水面轮廓 */
+  ink(ellipsePts(WATER.cx, WATER.cy, WATER.rx, WATER.ry, WATER.rot, -0.02, Math.PI * 2 + 0.03, 48),
+      sd + 9, 1.5, 1.6, 2);
+}
+
+/* ---------- 波纹 ---------- */
+const RING_EVERY = 1.0;
+const RING_LIFE = 2.5;          /* 发射周期整除 5 秒，循环无缝 */
+const RING_COUNT = Math.round(DUR / RING_EVERY);
+
+function drawRipples(d, t) {
+  const sd = d * 17 + 300;
+  ctx.save();
+  waterPath(2.5);
+  ctx.clip();
+
+  for (let j = 0; j < RING_COUNT; j++) {
+    let age = (t - j * RING_EVERY) % DUR;
+    if (age < 0) age += DUR;
+    if (age > RING_LIFE) continue;
+
+    const u = age / RING_LIFE;
+
+    /* 一次落水带出两道同心波纹 */
+    for (let m = 0; m < 2; m++) {
+      const rad = (12 + 112 * (1 - Math.pow(1 - u, 1.55))) * (m ? 0.82 : 1);
+      const segs = 10;
+      const keep = (m ? 0.72 : 0.93) - u * 0.58;
+
+      for (let s = 0; s < segs; s++) {
+        const key = s * 13 + j * 7 + m * 101;
+        if (hash1(key, 33 + Math.floor(d / 3)) > keep) continue;
+
+        const a0 = s * Math.PI * 2 / segs + j * 0.57 + m * 0.31
+                 + vnoise(d * 1.3 + s, sd + j + m * 7) * 0.045;
+        const span = (Math.PI * 2 / segs) * (0.58 + 0.40 * hash1(key, 71));
+        const pts = [];
+        const n = 10;
+        for (let i = 0; i <= n; i++) {
+          const a = a0 + span * i / n;
+          const rr = rad * (1 + 0.022 * vnoise(a * 2.2 + j * 2.7, sd + s * 11 + m * 5));
+          pts.push([IMPACT.x + Math.cos(a) * rr,
+                    IMPACT.y + Math.sin(a) * rr * RY_RATIO]);
+        }
+        ink(pts, sd + s * 19 + j * 5 + m * 131,
+            (m ? 1.2 : 1.8) - u * (m ? 0.55 : 0.8), 0.9, 1);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+/* ---------- 茶叶（贴水面摊开，略有透视压扁） ---------- */
+const LEAVES = [];
+(function buildLeaves() {
+  for (let i = 0; i < 6; i++) {
+    LEAVES.push({
+      baseR: 22 + i * 13 + hash1(i, 5) * 10,
+      ang: hash1(i, 11) * Math.PI * 2,
+      len: 29 + hash1(i, 17) * 12,
+      wid: 12 + hash1(i, 23) * 4,
+      dir: i % 3 === 0 ? -1 : 1,
+      speed: (i < 2 ? 2 : 1) / DUR * Math.PI * 2,
+      phase: hash1(i, 31) * Math.PI * 2
+    });
+  }
+})();
+
+function drawLeaf(d, t) {
+  const SQ = 0.68;
+  for (let i = 0; i < LEAVES.length; i++) {
+    const lf = LEAVES[i];
+    const inner = lf.baseR < 55;
+
+    const ang = lf.ang + lf.dir * lf.speed * t
+              + 0.10 * Math.sin(Math.PI * 2 * t / DUR * 2 + lf.phase);
+    const r = lf.baseR
+            + 4 * Math.sin(Math.PI * 2 * t / (DUR / 2) + lf.phase * 1.7)
+            + (inner ? 5 * Math.sin(Math.PI * 2 * t / DUR * 3 + lf.phase) : 0);
+
+    const jx = vnoise(d * 2.1 + i * 9, 401) * (inner ? 2.0 : 1.0);
+    const jy = vnoise(d * 2.1 + i * 9, 419) * (inner ? 1.5 : 0.8);
+
+    const x = IMPACT.x + Math.cos(ang) * r + jx;
+    const y = IMPACT.y + Math.sin(ang) * r * RY_RATIO + jy;
+
+    const spin = inner ? 2.6 : 1.1;
+    const rot = ang + Math.PI / 2
+              + lf.dir * spin * t
+              + vnoise(d * 1.7 + i, 433) * 0.22;
+
+    const flipP = Math.PI * 2 * (inner ? 2 : 1) * t / DUR + lf.phase;
+    const flip = inner ? 0.34 + 0.66 * Math.abs(Math.cos(flipP)) : 0.84 + 0.16 * Math.abs(Math.cos(flipP));
+
+    const wid = lf.wid * flip;
+    const sd = d * 23 + i * 37 + 601;
+
+    const ax = Math.cos(rot), ay = Math.sin(rot);
+    const nx = -ay, ny = ax;
+    const pts = [];
+    const n = 11;
+    for (let k = 0; k <= n; k++) {
+      const u = k / n;
+      const sA = (u - 0.5) * lf.len;
+      const wA = wid * 0.5 * Math.pow(Math.sin(Math.PI * u), 0.62);
+      pts.push([x + ax * sA + nx * wA, y + (ay * sA + ny * wA) * SQ]);
+    }
+    for (let k = n - 1; k >= 1; k--) {
+      const u = k / n;
+      const sA = (u - 0.5) * lf.len;
+      const wA = wid * 0.5 * Math.pow(Math.sin(Math.PI * u), 0.62);
+      pts.push([x + ax * sA - nx * wA, y + (ay * sA - ny * wA) * SQ]);
+    }
+    ink(pts, sd, 1.6, 0.9, 2);
+
+    /* 主叶脉 */
+    const tipA = [x - ax * lf.len * 0.46, y - ay * lf.len * 0.46 * SQ];
+    const tipB = [x + ax * lf.len * 0.42, y + ay * lf.len * 0.42 * SQ];
+    ink(Q(tipA, [x + nx * 1.2, y + ny * 1.2 * SQ], tipB, 8), sd + 3, 0.9, 0.7, 1);
+
+    /* 叶柄 */
+    ink(Q(tipA,
+          [tipA[0] - ax * 4, tipA[1] - ay * 4 * SQ],
+          [tipA[0] - ax * 8, tipA[1] - ay * 8 * SQ], 4),
+        sd + 5, 1.1, 0.8, 1);
+  }
+}
+
+/* ---------- 落水点的小翻涌 ---------- */
+function drawChurn(d) {
+  const sd = d * 29 + 811;
+  const r = 12 + vnoise(d * 1.7, 61) * 2;
+  ink(ellipsePts(IMPACT.x, IMPACT.y + 1, r, r * RY_RATIO, 0, 0.15, Math.PI * 1.75, 14),
+      sd + 1, 1.5, 1.5, 1);
+  ink(ellipsePts(IMPACT.x, IMPACT.y, r * 0.62, r * 0.62 * RY_RATIO, 0, 2.4, Math.PI * 2 + 2.2, 10),
+      sd + 4, 1.1, 1.2, 1);
+}
+
+/* ---------- 茶壶 ---------- */
+const TEAPOT = { cx: 798, cy: 338, rot: 0.50 };
+const SPOUT_LOCAL = { x: 172, y: -22 };
+
+let tipX = 959.5, tipY = 401;
+let potAng = TEAPOT.rot;
+
+function potAngle(d, t) {
+  return TEAPOT.rot
+       + 0.012 * Math.sin(Math.PI * 2 * t / DUR)
+       + vnoise(d * 1.7, 1234) * 0.0035;
+}
+
+function potPoint(lx, ly, ang) {
+  return [
+    TEAPOT.cx + lx * Math.cos(ang) - ly * Math.sin(ang),
+    TEAPOT.cy + lx * Math.sin(ang) + ly * Math.cos(ang)
+  ];
+}
+
+function drawTeapot(d, ang) {
+  const sd = d * 41 + 1700;
+
+  ctx.save();
+  ctx.translate(TEAPOT.cx, TEAPOT.cy);
+  ctx.rotate(ang);
+
+  /* 壶身 */
+  ink(ellipsePts(0, 0, 112, 88, 0, -0.02, Math.PI * 2 + 0.03, 56),
+      sd + 1, 2.8, 2.3, 2);
+  /* 壶底 */
+  ink(ellipsePts(0, 80, 68, 16, 0, 0.05 * Math.PI, 0.95 * Math.PI, 16),
+      sd + 3, 1.9, 1.7, 1);
+
+  /* 壶盖：盖沿 + 拱顶 + 壶钮 */
+  ink(Q([-52, -76], [0, -88], [52, -76], 18), sd + 5, 2.1, 1.7, 2);
+  ink(Q([-42, -80], [0, -112], [42, -80], 18), sd + 7, 2.1, 1.7, 2);
+  ink(ellipsePts(0, -114, 8, 7, 0, 0, Math.PI * 2, 16), sd + 9, 2.0, 1.3, 2);
+
+  /* 壶把 */
+  ink(C([-102, -26], [-192, -46], [-196, 62], [-104, 56], 24), sd + 11, 2.4, 2.0, 2);
+  ink(C([-100, -2], [-154, -16], [-158, 40], [-102, 38], 20), sd + 13, 1.8, 1.6, 1);
+
+  /* 壶嘴 */
+  ink(C([96, -34], [132, -58], [164, -40], [172, -22], 18), sd + 15, 2.5, 2.1, 2);
+  ink(C([100, 42], [136, 24], [166, 2], [172, -22], 18), sd + 17, 2.5, 2.1, 2);
+  ink(Q([168, -27], [172, -21], [176, -16], 6), sd + 19, 1.9, 1.1, 1);
+
+  /* 壶身一条弧线，暗示圆腹 */
+  ink(Q([-78, -42], [-70, 28], [-18, 62], 12), sd + 21, 1.3, 1.5, 1);
+
+  ctx.restore();
+
+  /* 壶嘴口一小截流水根，和上面的水流接住 */
+  ink([[tipX - 3, tipY + 1], [tipX + 2, tipY + 4]], sd + 23, 2.2, 1.0, 1);
+}
+
+/* ---------- 水流 ---------- */
+let streamSeed = 913;
+let streamPhase = 0;
+
+function streamX(v) {
+  return lerp(tipX, IMPACT.x, v)
+       + Math.sin(v * 2.7 + 0.35) * 3
+       + Math.sin(v * 5.3 + streamPhase) * 1.8;
+}
+function streamY(v) {
+  return lerp(tipY + 3, IMPACT.y - 3, v);
+}
+function streamHalfW(v) {
+  return (9.2 - 3.4 * v) * (1 + 0.12 * vnoise(v * 6, streamSeed + 3));
+}
+
+function drawStream(d, t) {
+  const sd = d * 31 + 913;
+  streamSeed = sd;
+  streamPhase = t * 1.7;
+
+  /* 左右两条粗边 */
+  const left = [], right = [], left2 = [];
+  const N = 30;
+  for (let i = 0; i <= N; i++) {
+    const v = i / N;
+    const cx = streamX(v), cy = streamY(v), hw = streamHalfW(v);
+    const wob = vnoise(v * 9.0, sd + 1) * 1.6;
+    left.push([cx - hw + wob, cy + vnoise(v * 7.3, sd + 3) * 1.2]);
+    right.push([cx + hw + wob * 0.8, cy + vnoise(v * 8.1, sd + 5) * 1.2]);
+    left2.push([cx - hw - 2 + wob, cy + 1.5 + vnoise(v * 7.7, sd + 7) * 1.4]);
+  }
+  ink(left2, sd + 2, 1.0, 1.2, 1);
+  ink(left, sd + 6, 2.3, 1.6, 2);
+  ink(right, sd + 10, 2.1, 1.6, 2);
+
+  /* 水流里几条随水下滑的短划 */
+  const lanes = [-0.62, -0.24, 0.16, 0.54];
+  for (let li = 0; li < lanes.length; li++) {
+    for (let k = 0; k < 3; k++) {
+      const u = ((t * 0.55 + li * 0.137 + k / 3) % 1);
+      const v0 = 0.04 + u * 0.86;
+      const v1 = Math.min(0.94, v0 + 0.055);
+      if (v1 - v0 < 0.012) continue;
+      const pts = [];
+      for (let i = 0; i <= 6; i++) {
+        const v = lerp(v0, v1, i / 6);
+        const hw = streamHalfW(v) * lanes[li];
+        pts.push([streamX(v) + hw + vnoise(v * 11, sd + 31 + li * 3) * 1.0,
+                  streamY(v)]);
+      }
+      ink(pts, sd + 40 + li * 9 + k * 3, 1.7, 1.0, 1);
+    }
+  }
+
+  /* 两道长内线 */
+  for (let m = 0; m < 2; m++) {
+    const mid = [];
+    for (let i = 0; i <= 24; i++) {
+      const v = 0.05 + 0.88 * i / 24;
+      mid.push([streamX(v) + (m ? 3.5 : -4.5) * (1 - v * 0.35)
+                + vnoise(v * 6, sd + 71 + m * 9) * 1.6, streamY(v)]);
+    }
+    ink(mid, sd + 73 + m * 5, 1.2, 1.3, 1);
+  }
+
+  /* 落水点：向外炸开的短溅线 */
+  const sp = [];
+  for (let k = 0; k < 8; k++) {
+    const a = -Math.PI / 2 + (k - 3.5) * 0.40 + vnoise(d * 2.2 + k, sd + 89) * 0.12;
+    const len = 5 + hash1(d * 7 + k, 97) * 10;
+    const x0 = IMPACT.x + Math.cos(a) * 4;
+    const y0 = IMPACT.y + Math.sin(a) * 2 - 1;
+    const x1 = IMPACT.x + Math.cos(a) * len;
+    const y1 = IMPACT.y + Math.sin(a) * len * 0.55 - 2;
+    sp.push(Q([x0, y0], [(x0 + x1) / 2, (y0 + y1) / 2 - 1.5], [x1, y1], 5));
+  }
+  for (let k = 0; k < sp.length; k++) {
+    ink(sp[k], sd + 90 + k * 3, 1.4, 1.0, 1);
+  }
+
+  /* 落水点的两撇小水冠 */
+  ink(Q([IMPACT.x - 12, IMPACT.y + 3], [IMPACT.x - 9, IMPACT.y - 5], [IMPACT.x - 3, IMPACT.y - 7], 6),
+      sd + 118, 1.5, 1.1, 1);
+  ink(Q([IMPACT.x + 3, IMPACT.y - 6], [IMPACT.x + 10, IMPACT.y - 5], [IMPACT.x + 12, IMPACT.y + 3], 6),
+      sd + 120, 1.5, 1.1, 1);
+
+  /* 水珠 */
+  for (let k = 0; k < 5; k++) {
+    const a = hash1(d * 3 + k, 131) * Math.PI * 2;
+    const rr = 10 + hash1(d * 5 + k, 137) * 16;
+    const x = IMPACT.x + Math.cos(a) * rr;
+    const y = IMPACT.y + Math.sin(a) * rr * 0.45 - 9 - hash1(d * 9 + k, 139) * 11;
+    const len = 2 + hash1(d * 11 + k, 149) * 4;
+    ink([[x, y], [x + (hash1(d + k, 151) - 0.5) * 4, y - len]],
+        sd + 130 + k * 3, 1.3, 0.8, 1);
+  }
+
+  /* 水流边上的碎水星 */
+  for (let k = 0; k < 4; k++) {
+    const v = 0.16 + hash1(d * 5 + k, 161) * 0.58;
+    const cx = streamX(v), cy = streamY(v), hw = streamHalfW(v);
+    const side = hash1(d * 7 + k, 163) < 0.5 ? -1 : 1;
+    const x0 = cx + side * (hw + 1.5 + hash1(d * 9 + k, 167) * 3);
+    const len = 2 + hash1(d * 11 + k, 169) * 4;
+    ink([[x0, cy], [x0 + side * 1.6, cy - len]], sd + 150 + k * 3, 1.2, 0.8, 1);
+  }
+}
+
+/* ---------- 整幅画面 ---------- */
+function drawScene(d, t) {
+  ctx.strokeStyle = '#fff';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  potAng = potAngle(d, t);
+  const tip = potPoint(SPOUT_LOCAL.x, SPOUT_LOCAL.y, potAng);
+  tipX = tip[0];
+  tipY = tip[1];
+
+  inkWidthScale = 1.0;
+  drawTeapot(d, potAng);
+
+  /* 茶杯整体缩小，基准点留在水面中心 */
+  ctx.save();
+  ctx.translate(CUP_ANCHOR.x, CUP_ANCHOR.y);
+  ctx.scale(CUP_SCALE, CUP_SCALE);
+  ctx.translate(-CUP_ANCHOR.x, -CUP_ANCHOR.y);
+  inkWidthScale = 1.22;
+
+  drawCupBody(d);
+  drawCupRim(d);
+  drawRipples(d, t);
+
+  ctx.save();
+  waterPath(3);
+  ctx.clip();
+  drawLeaf(d, t);
+  ctx.restore();
+
+  drawChurn(d);
+  ctx.restore();
+
+  inkWidthScale = 1.0;
+  drawStream(d, t);
+}
+
+/* ---------- 主入口 ---------- */
+window.render = function (t) {
+  t = ((t % DUR) + DUR) % DUR;
+  const frame = Math.min(TOTAL - 1, Math.floor(t * FPS));
+  const d = frameToDraw[frame];
+  const tRep = drawStart[d] / FPS;
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  /* 手持镜头：慢漂移 + 每张的微抖 */
+  const swayX = Math.sin(Math.PI * 2 * tRep / DUR) * 1.2
+              + vnoise(d * 1.7, 991) * 0.9;
+  const swayY = Math.cos(Math.PI * 2 * tRep / DUR) * 0.9
+              + vnoise(d * 1.9, 997) * 0.9;
+  const rot = Math.sin(Math.PI * 2 * tRep / DUR + 0.5) * 0.0005
+            + vnoise(d * 1.3, 977) * 0.0006;
+  const sc = 1.0004 + Math.sin(Math.PI * 2 * tRep / DUR + 0.9) * 0.0009;
+
+  ctx.translate(W / 2 + swayX, H / 2 + swayY);
+  ctx.rotate(rot);
+  ctx.scale(sc, sc);
+  ctx.translate(-W / 2, -H / 2);
+
+  drawScene(d, tRep);
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+};
+
+/* 浏览器实时预览；逐帧渲染器设 __RENDER_MODE__ 后停止 */
+let t0 = performance.now();
+(function loop() {
+  if (window.__RENDER_MODE__) return;
+  window.render((performance.now() - t0) / 1000);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light" />
+  <title>我的书房</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- ================= 书架 ================= -->
+    <section id="shelfView" class="shelf-view">
+      <header class="shelf-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">书</span>
+          <div class="brand-text">
+            <h1>我的书房</h1>
+            <p>本地藏书 · 安静地读一本书</p>
+          </div>
+        </div>
+        <div class="shelf-actions">
+          <span id="bookCount" class="book-count">0 本藏书</span>
+          <button id="importBtn" class="btn btn-primary" type="button">导入 EPUB</button>
+        </div>
+      </header>
+
+      <div id="importStatus" class="import-status" role="status" aria-live="polite" hidden>
+        <span id="importStatusText" class="import-status-text"></span>
+        <button id="importStatusClose" class="link-btn" type="button">关闭</button>
+      </div>
+
+      <main class="shelf-main">
+        <div id="bookGrid" class="book-grid" aria-live="polite"></div>
+
+        <div id="emptyState" class="empty-state" hidden>
+          <svg class="empty-art" viewBox="0 0 240 170" fill="none" aria-hidden="true">
+            <path d="M28 132h184" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".35" />
+            <rect x="52" y="64" width="30" height="68" rx="3" stroke="currentColor" stroke-width="2" opacity=".65" />
+            <rect x="89" y="48" width="26" height="84" rx="3" stroke="currentColor" stroke-width="2" opacity=".45" />
+            <rect x="122" y="70" width="34" height="62" rx="3" stroke="currentColor" stroke-width="2" opacity=".7" />
+            <path d="M163 132l22-58 24 9-22 58z" stroke="currentColor" stroke-width="2" opacity=".5" />
+            <path d="M58 78h18M95 62h14M128 84h22" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".4" />
+          </svg>
+          <h2>书房里还没有书</h2>
+          <p>导入 EPUB 文件，或者把书直接拖进这个页面。</p>
+          <button id="emptyImportBtn" class="btn btn-primary" type="button">导入 EPUB</button>
+        </div>
+      </main>
+    </section>
+
+    <!-- ================= 阅读器 ================= -->
+    <section id="readerView" class="reader" data-theme="light" hidden aria-label="阅读器">
+      <header class="reader-topbar">
+        <button id="backBtn" class="icon-btn" type="button" aria-label="返回书架" title="返回书架">←</button>
+        <button class="tool-btn" type="button" data-tool="toc">目录</button>
+        <div class="reader-heading">
+          <h2 id="readerTitle" class="reader-title">书名</h2>
+          <span id="readerMeta" class="reader-meta"></span>
+        </div>
+        <span id="readerPercent" class="reader-percent">0%</span>
+        <nav class="reader-tools" aria-label="阅读工具">
+          <button class="tool-btn" type="button" data-tool="search">搜索</button>
+          <button class="tool-btn" type="button" data-tool="bookmarks">书签</button>
+          <button class="tool-btn" type="button" data-tool="tts">朗读</button>
+          <button class="tool-btn" type="button" data-tool="settings" aria-expanded="false">设置</button>
+        </nav>
+      </header>
+
+      <div class="reader-stage">
+        <div id="viewer" class="viewer"></div>
+        <button id="tapPrev" class="tap-zone tap-prev" type="button" tabindex="-1" aria-label="上一页"></button>
+        <button id="tapNext" class="tap-zone tap-next" type="button" tabindex="-1" aria-label="下一页"></button>
+
+        <div id="readerLoading" class="reader-loading" hidden>
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="readerLoadingText">正在打开…</p>
+        </div>
+
+        <div id="readerFatal" class="reader-fatal" hidden>
+          <p id="readerFatalText"></p>
+          <button id="readerFatalBack" class="btn btn-primary" type="button">返回书架</button>
+        </div>
+      </div>
+
+      <footer class="reader-footer">
+        <span id="pageInfo" class="page-info">正文</span>
+        <input id="progressSlider" class="progress-slider" type="range" min="0" max="100" step="0.1" value="0" aria-label="阅读进度" />
+        <span id="footerPercent" class="footer-percent">0%</span>
+      </footer>
+
+      <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
+
+      <aside id="tocDrawer" class="drawer drawer-left" aria-label="目录">
+        <header class="drawer-head">
+          <h3>目录</h3>
+          <div class="drawer-head-actions">
+            <button id="tocToggleAll" class="link-btn" type="button" hidden>展开全部</button>
+            <button id="tocToBookmarks" class="link-btn" type="button">书签</button>
+            <button class="drawer-close icon-btn" type="button" data-close-drawer aria-label="关闭目录">×</button>
+          </div>
+        </header>
+        <nav id="tocList" class="toc-list"></nav>
+      </aside>
+
+      <aside id="bookmarksDrawer" class="drawer drawer-right" aria-label="书签">
+        <header class="drawer-head">
+          <h3>书签</h3>
+          <div class="drawer-head-actions">
+            <button id="addBookmarkBtn" class="link-btn" type="button">添加书签</button>
+            <button class="drawer-close icon-btn" type="button" data-close-drawer aria-label="关闭书签">×</button>
+          </div>
+        </header>
+        <p id="bookmarkCurrent" class="drawer-current" hidden></p>
+        <div id="bookmarkList" class="bookmark-list"></div>
+      </aside>
+
+      <aside id="searchDrawer" class="drawer drawer-right" aria-label="全书搜索">
+        <header class="drawer-head">
+          <h3>搜索</h3>
+          <div class="drawer-head-actions">
+            <button class="drawer-close icon-btn" type="button" data-close-drawer aria-label="关闭搜索">×</button>
+          </div>
+        </header>
+        <div class="search-box">
+          <input id="searchInput" class="search-input" type="search" inputmode="search" autocomplete="off" placeholder="输入句子或关键词，全本查找" />
+        </div>
+        <p id="searchStatus" class="search-status" hidden></p>
+        <div id="searchResults" class="search-results"></div>
+      </aside>
+
+      <div id="settingsPop" class="settings-pop" hidden>
+        <div class="setting-group">
+          <span class="setting-label">阅读</span>
+          <div class="segmented" id="modeGroup">
+            <button type="button" data-mode="paged">左右翻页</button>
+            <button type="button" data-mode="scroll">滚动翻页</button>
+          </div>
+        </div>
+        <div class="setting-group">
+          <span class="setting-label">字号</span>
+          <div class="segmented" id="fontSizeGroup">
+            <button type="button" data-font="90">小</button>
+            <button type="button" data-font="100">标准</button>
+            <button type="button" data-font="115">大</button>
+            <button type="button" data-font="130">特大</button>
+          </div>
+        </div>
+        <div class="setting-group">
+          <span class="setting-label">行距</span>
+          <div class="segmented" id="lineHeightGroup">
+            <button type="button" data-line="1.45">紧</button>
+            <button type="button" data-line="1.7">标准</button>
+            <button type="button" data-line="2">松</button>
+          </div>
+        </div>
+        <div class="setting-group">
+          <span class="setting-label">主题</span>
+          <div class="theme-swatches" id="themeGroup">
+            <button type="button" data-theme="light"><span class="swatch swatch-light"></span>浅色</button>
+            <button type="button" data-theme="sepia"><span class="swatch swatch-sepia"></span>米色</button>
+            <button type="button" data-theme="dark"><span class="swatch swatch-dark"></span>深色</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="ttsBar" class="tts-bar" hidden>
+        <div class="tts-text">
+          <span class="tts-label">朗读</span>
+          <span id="ttsStatus">准备中…</span>
+          <span id="ttsHint" class="tts-hint" hidden></span>
+        </div>
+        <div class="tts-actions">
+          <button id="ttsToggle" class="btn btn-small" type="button">暂停</button>
+          <button id="ttsStop" class="btn btn-small" type="button">停止</button>
+          <button id="ttsClose" class="icon-btn" type="button" aria-label="关闭朗读">×</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 全局：文件选择 / 拖拽遮罩 / 弹窗 / toast -->
+  <input id="fileInput" type="file" accept=".epub,application/epub+zip" multiple hidden />
+
+  <div id="dropOverlay" class="drop-overlay" hidden>
+    <div class="drop-card">
+      <span class="drop-icon" aria-hidden="true">+</span>
+      <p>松开鼠标，把书放进书房</p>
+      <span>支持一次拖入多本 EPUB</span>
+    </div>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root" role="status" aria-live="polite"></div>
+
+  <noscript><p class="noscript">请启用 JavaScript 后使用书房。</p></noscript>
+
+  <script src="/vendor/jszip.min.js"></script>
+  <script src="/vendor/epub.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

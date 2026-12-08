@@ -1,0 +1,114 @@
+{
+  "books": [
+    {
+      "id": "ffc01639c670b952",
+      "title": "《苏东坡传》",
+      "author": "林语堂",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 2447893,
+      "importedAt": "2026-11-20T11:31:50+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "1f06841610f709fb",
+      "title": "呐喊",
+      "author": "鲁迅",
+      "language": "zh-CN",
+      "hasCover": true,
+      "sizeBytes": 275558,
+      "importedAt": "2026-11-22T14:44:07+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "9b8876874af73edd",
+      "title": "地下室手记",
+      "author": "陀思妥耶夫斯基",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 354532,
+      "importedAt": "2026-11-26T23:22:51+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "c20be21b97cfb8a3",
+      "title": "百年孤独",
+      "author": "加西亚·马尔克斯",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 639559,
+      "importedAt": "2026-11-29T21:40:05+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "3d32ec237c704552",
+      "title": "大问题 - 简明哲学导论",
+      "author": "罗伯特·所罗门",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 4001846,
+      "importedAt": "2026-12-02T20:17:28+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "2d7dc19ba2030235",
+      "title": "西方哲学史(增补修订版) - 弗兰克·梯利",
+      "author": "弗兰克·梯利",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 847687,
+      "importedAt": "2026-12-04T23:50:40+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "829c6ef4ad9e1e16",
+      "title": "中国哲学简史",
+      "author": "冯友兰",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 271191,
+      "importedAt": "2026-12-04T23:56:56+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "39a707db51d34389",
+      "title": "理想国(译文经典)",
+      "author": "柏拉图",
+      "language": "zh-CN",
+      "hasCover": false,
+      "sizeBytes": 8228681,
+      "importedAt": "2026-12-05T00:24:09+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "480ed171f4da435c",
+      "title": "水浒传全二册（人文社经典彩皮版，出版70年，三次修订，注释详细，豆瓣5万条评论，镇社之宝；2020年教育部指导目录）",
+      "author": "施耐庵",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 2105924,
+      "importedAt": "2026-12-05T16:31:21+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    },
+    {
+      "id": "dd8603f151a0fcac",
+      "title": "悲惨世界：全3册",
+      "author": "雨果",
+      "language": "zh",
+      "hasCover": true,
+      "sizeBytes": 7467220,
+      "importedAt": "2026-12-06T18:28:33+08:00",
+      "progress": 0,
+      "readSeconds": 0
+    }
+  ]
+}
